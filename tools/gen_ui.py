@@ -65,6 +65,7 @@ BIPOLAR_ZERO_RE = re.compile(r"^[+-]?0*(\.0+)?\s*[^0-9.]*$")
 
 # Segment buttons for choice switches: (asset width, x positions in the slot) per choice count.
 SEGMENTS = {2: (122, [15, 141]), 3: (80, [15, 99, 183]), 4: (58, [15, 77, 139, 201])}
+SEGMENT_CAPTION_Y, SEGMENT_Y = 36, 62   # in a 107 px slot: name 4-34, captions 36-58, buttons 62-102
 
 
 def slot_qlink(row, col):
@@ -618,13 +619,15 @@ def toggle_component(style, overlay_name):
 
 
 def radio_component(style, overlay_name, n):
-    """An n-way choice switch: name on top, n segment buttons below (their captions are added by the tab)."""
+    """An n-way choice switch: name on top, a row of captions (added by the tab), then n segment buttons.
+    The captions sit above the buttons, not on them: a Label consumes touches, so a caption drawn over a
+    button would stop the button responding to a tap."""
     width, xs = SEGMENTS[n]
     children = [focus_child(style),
-                entry("name", "Label", label_data("Name", style["muted"], 24.0), "15 8 248 34", "No", "Show", "Always")]
+                entry("name", "Label", label_data("Name", style["muted"], 24.0), "15 4 248 30", "No", "Show", "Always")]
     for i, x in enumerate(xs):
         children.append(entry("seg %d" % i, "Button", button_data("seg%d_on.png" % n, "seg%d_off.png" % n, i, n),
-                              "%d 54 %d 40" % (x, width), "No", "Show", "Always"))
+                              "%d %d %d 40" % (x, SEGMENT_Y, width), "No", "Show", "Always"))
     return component_definition(control_actions(overlay_name, double_click=False), children, "00000000")
 
 
@@ -687,13 +690,16 @@ def tab_component(page, style):
             width, xs = SEGMENTS[len(ctl.param.choices)]
             for ci, (choice, x) in enumerate(zip(ctl.param.choices, xs)):
                 children.append(entry("%s seg %d" % (ctl.param.name, ci), "Label",
-                                      label_data("Text", style["text"], 22.0, "horizontallyCentred verticallyCentred", choice),
-                                      "%d %d %d 40" % (SLOT_X[col] + x, SLOT_Y[row] + 54, width),
-                                      "No", "Hide", "Always", invalidating=invalidating))
+                                      label_data("Text", style["text"], 18.0, "horizontallyCentred verticallyCentred", choice),
+                                      "%d %d %d 22" % (SLOT_X[col] + x, SLOT_Y[row] + SEGMENT_CAPTION_Y, width),
+                                      # Bound to the switch's parameter: an unbound "Data" handle is invalid, and
+                                      # "Hide" would then hide the caption on the MPC.
+                                      "No", "Hide", "Always", remap=[("Data", ctl.param.handle)],
+                                      invalidating=invalidating))
     return component_definition([], children, style["background"], bg_image=page.background)
 
 
-def build_tui(pages, params, style, knob_image, frames, kit_assets, groups="columns"):
+def build_tui(pages, params, style, knob_image, frames, kit_assets, groups="columns", knob_size=77):
     """kit_assets: dict asset name -> (file, frames, (w, h)) for the kit files available, or {} without a kit."""
     used = []
     for page in pages:
@@ -717,7 +723,7 @@ def build_tui(pages, params, style, knob_image, frames, kit_assets, groups="colu
             comp = slider_component(style, overlay)
         elif base in ("knobUni", "knobBi"):
             if knob_image:
-                comp = knob_component(style, overlay, (knob_image, frames, 77), frames, bipolar=(base == "knobBi"))
+                comp = knob_component(style, overlay, (knob_image, frames, knob_size), frames, bipolar=(base == "knobBi"))
             elif kit_assets:
                 f, n, size = kit("knob_uni" if base == "knobUni" else "knob_bi")
                 comp = knob_component(style, overlay, (f, n, size[0]), n, bipolar=(base == "knobBi"))
@@ -824,6 +830,18 @@ def referenced_images(value, acc):
     return acc
 
 
+def png_width(path):
+    """Width of a PNG file (a film strip's frame size), or None if it is missing or not a PNG."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return int.from_bytes(head[16:20], "big")
+
+
 def generate(params_path, ui_path, out_dir, assets_dir=None, quiet=False, kit_cache=None):
     params = load_params(params_path)
     table = ParamTable(params)
@@ -836,6 +854,9 @@ def generate(params_path, ui_path, out_dir, assets_dir=None, quiet=False, kit_ca
         if assets_dir and not os.path.isfile(os.path.join(assets_dir, knob_image)):
             print('gen_ui: WARNING: knobImage "%s" not found in %s; the knob will render blank on the MPC.'
                   ' (tools/make_knob.py can generate one.)' % (knob_image, assets_dir))
+    # The film strip's frame size; build.py passes no --assets-dir, so fall back to assets/ beside ui.json.
+    knob_dir = assets_dir or (os.path.join(os.path.dirname(os.path.abspath(ui_path)), "assets") if ui_path else None)
+    knob_size = png_width(os.path.join(knob_dir, knob_image)) if knob_image and knob_dir else None
     if assets_dir:
         for pg in pages:
             if pg.background and not os.path.isfile(os.path.join(assets_dir, pg.background)):
@@ -846,7 +867,7 @@ def generate(params_path, ui_path, out_dir, assets_dir=None, quiet=False, kit_ca
 
     os.makedirs(out_dir, exist_ok=True)
     kit_dir, kit_assets = (kit_dir_for(kit, kit_cache, out_dir) if kit else (None, {}))
-    tui = build_tui(pages, params, style, knob_image, frames, kit_assets, groups)
+    tui = build_tui(pages, params, style, knob_image, frames, kit_assets, groups, knob_size or 77)
     qlinks = build_qlinks(pages, params, groups)
     if kit_dir and os.path.abspath(kit_dir) != os.path.abspath(out_dir):
         for img in sorted(referenced_images(tui, set())):
