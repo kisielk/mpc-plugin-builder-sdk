@@ -693,7 +693,7 @@ def tab_component(page, style):
     return component_definition([], children, style["background"], bg_image=page.background)
 
 
-def build_tui(pages, params, style, knob_image, frames, kit_assets, groups="columns"):
+def build_tui(pages, params, style, knob_image, frames, kit_assets, groups="columns", knob_size=77):
     """kit_assets: dict asset name -> (file, frames, (w, h)) for the kit files available, or {} without a kit."""
     used = []
     for page in pages:
@@ -717,7 +717,7 @@ def build_tui(pages, params, style, knob_image, frames, kit_assets, groups="colu
             comp = slider_component(style, overlay)
         elif base in ("knobUni", "knobBi"):
             if knob_image:
-                comp = knob_component(style, overlay, (knob_image, frames, 77), frames, bipolar=(base == "knobBi"))
+                comp = knob_component(style, overlay, (knob_image, frames, knob_size), frames, bipolar=(base == "knobBi"))
             elif kit_assets:
                 f, n, size = kit("knob_uni" if base == "knobUni" else "knob_bi")
                 comp = knob_component(style, overlay, (f, n, size[0]), n, bipolar=(base == "knobBi"))
@@ -824,6 +824,18 @@ def referenced_images(value, acc):
     return acc
 
 
+def png_width(path):
+    """Width of a PNG file (a film strip's frame size), or None if it is missing or not a PNG."""
+    try:
+        with open(path, "rb") as fh:
+            head = fh.read(24)
+    except OSError:
+        return None
+    if len(head) < 24 or head[:8] != b"\x89PNG\r\n\x1a\n":
+        return None
+    return int.from_bytes(head[16:20], "big")
+
+
 def generate(params_path, ui_path, out_dir, assets_dir=None, quiet=False, kit_cache=None):
     params = load_params(params_path)
     table = ParamTable(params)
@@ -836,6 +848,9 @@ def generate(params_path, ui_path, out_dir, assets_dir=None, quiet=False, kit_ca
         if assets_dir and not os.path.isfile(os.path.join(assets_dir, knob_image)):
             print('gen_ui: WARNING: knobImage "%s" not found in %s; the knob will render blank on the MPC.'
                   ' (tools/make_knob.py can generate one.)' % (knob_image, assets_dir))
+    # The film strip's frame size; build.py passes no --assets-dir, so fall back to assets/ beside ui.json.
+    knob_dir = assets_dir or (os.path.join(os.path.dirname(os.path.abspath(ui_path)), "assets") if ui_path else None)
+    knob_size = png_width(os.path.join(knob_dir, knob_image)) if knob_image and knob_dir else None
     if assets_dir:
         for pg in pages:
             if pg.background and not os.path.isfile(os.path.join(assets_dir, pg.background)):
@@ -846,7 +861,7 @@ def generate(params_path, ui_path, out_dir, assets_dir=None, quiet=False, kit_ca
 
     os.makedirs(out_dir, exist_ok=True)
     kit_dir, kit_assets = (kit_dir_for(kit, kit_cache, out_dir) if kit else (None, {}))
-    tui = build_tui(pages, params, style, knob_image, frames, kit_assets, groups)
+    tui = build_tui(pages, params, style, knob_image, frames, kit_assets, groups, knob_size or 77)
     qlinks = build_qlinks(pages, params, groups)
     if kit_dir and os.path.abspath(kit_dir) != os.path.abspath(out_dir):
         for img in sorted(referenced_images(tui, set())):
